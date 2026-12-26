@@ -1,6 +1,8 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     str::FromStr,
+    sync::{Arc, RwLock},
 };
 
 use anyhow::Result;
@@ -9,9 +11,9 @@ use pretty_assertions::assert_eq;
 use rstest::rstest;
 
 use rustic_core::{
-    BackupOptions, CommandInput, Grouped, ParentOptions, PathList, SnapshotGroupCriterion,
-    SnapshotOptions, StringList,
-    repofile::{PackId, SnapshotFile},
+    BackupOptions, BlobId, CommandInput, Grouped, IndexEntry, ParentOptions, PathList, SharedIndex,
+    SnapshotGroupCriterion, SnapshotOptions, StringList,
+    repofile::{BlobType, IndexFile, PackId, SnapshotFile},
 };
 
 use super::{
@@ -347,5 +349,67 @@ fn test_backup_unreadable_file_sets_error_count(set_up_repo: Result<RepoOpen>) -
         "error_count should be persisted in the snapshot file when non-zero"
     );
 
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct Held(RwLock<HashMap<(BlobType, BlobId), IndexEntry>>);
+
+impl Held {
+    fn read(&self, repo: &RepoOpen) -> Result<()> {
+        for file in repo.stream_files::<IndexFile>()? {
+            for pack in file?.1.packs {
+                self.0
+                    .write()
+                    .unwrap()
+                    .extend(pack.blobs.iter().map(|blob| {
+                        let entry = IndexEntry::from_index_blob(blob, pack.id);
+                        ((blob.tpe, blob.id), entry)
+                    }));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SharedIndex for Held {
+    fn get_id(&self, tpe: BlobType, id: &BlobId) -> Option<IndexEntry> {
+        self.0.read().unwrap().get(&(tpe, *id)).copied()
+    }
+
+    fn total_size(&self, _: BlobType) -> u64 {
+        0
+    }
+
+    fn has(&self, tpe: BlobType, id: &BlobId) -> bool {
+        self.0.read().unwrap().contains_key(&(tpe, *id))
+    }
+}
+
+#[rstest]
+fn backup_sees_what_was_added_to_a_shared_index(
+    tar_gz_testdata: Result<TestSource>,
+    set_up_repo: Result<RepoOpen>,
+) -> Result<()> {
+    let (source, open) = (tar_gz_testdata?, set_up_repo?);
+    let paths = &source.path_list();
+    let opts = BackupOptions::default().as_path(PathBuf::from_str("test")?);
+    let index = Arc::new(Held::default());
+    let repo = open.with_shared_index(index.clone());
+
+    let first = repo.backup(&opts, paths, SnapshotFile::default())?;
+    let packs: Vec<PackId> = repo.list()?.collect();
+
+    let open = repo.drop_index();
+    index.read(&open)?;
+    let repo = open.with_shared_index(index);
+    let second = repo.backup(&opts, paths, SnapshotFile::default())?;
+
+    assert_eq!(second.tree, first.tree);
+    assert_eq!(
+        second.summary.unwrap().files_unmodified,
+        first.summary.unwrap().files_new
+    );
+    assert_eq!(repo.list()?.collect::<Vec<PackId>>(), packs);
     Ok(())
 }

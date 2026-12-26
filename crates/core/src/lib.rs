@@ -145,7 +145,7 @@ pub use crate::{
         stdin::StdinSource,
     },
     blob::{
-        BlobId, DataId, PackedId,
+        BlobId, BlobLocation, DataId, PackedId,
         tree::{
             FindMatches, FindNode, TreeId, TreeStreamerOptions as LsOptions, excludes::Excludes,
             rewrite::RewriteTreesOptions,
@@ -166,6 +166,7 @@ pub use crate::{
     },
     error::{ErrorKind, RusticError, RusticResult, Severity, Status},
     id::{HexId, Id},
+    index::{IndexEntry, SharedIndex},
     progress::{
         HiddenProgress, NoProgress, NoProgressBars, Progress, ProgressBars, ProgressType,
         RusticProgress,

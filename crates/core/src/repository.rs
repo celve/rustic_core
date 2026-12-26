@@ -56,7 +56,7 @@ use crate::{
     crypto::aespoly1305::Key,
     error::{ErrorKind, RusticResult},
     index::{
-        GlobalIndex, IndexEntry, ReadGlobalIndex, ReadIndex,
+        GlobalIndex, IndexEntry, ReadGlobalIndex, ReadIndex, SharedIndex,
         binarysorted::{IndexCollector, IndexType},
     },
     progress::{HiddenProgress, NoProgressBars, Progress, ProgressBars, ProgressType},
@@ -1192,6 +1192,18 @@ impl<S: Open> Repository<S> {
         let collector = IndexCollector::new(IndexType::DataIds);
         let index = index_checked_from_collector(&self, collector)?;
         Ok(self.into_indexed_ids_with_index(index))
+    }
+
+    /// Turn the repository into the `IndexedIds` state with an index the caller holds
+    ///
+    /// Unlike `to_indexed_ids()` this reads no index file, and the caller can add to the index what later saves wrote,
+    /// so one open repository can serve many saves.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - The index, which must hold every blob it says it has
+    pub fn with_shared_index(self, index: Arc<dyn SharedIndex>) -> Repository<IndexedIdsStatus> {
+        self.into_indexed_ids_with_index(GlobalIndex::new_shared(index))
     }
 
     // helper function to deduplicate code

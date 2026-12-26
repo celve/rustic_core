@@ -187,11 +187,48 @@ pub trait ReadIndex {
 /// A trait for a global index
 pub trait ReadGlobalIndex: ReadIndex + Clone + Sync + Send + 'static {}
 
+/// An index the caller holds, and may add to while the repository is open
+///
+/// An entry must be added only once its pack is stored.
+pub trait SharedIndex: std::fmt::Debug + Send + Sync {
+    /// Get an [`IndexEntry`], which a save needs for tree blobs only
+    ///
+    /// # Arguments
+    ///
+    /// * `tpe` - The type of the blob
+    /// * `id` - The id of the blob
+    fn get_id(&self, tpe: BlobType, id: &BlobId) -> Option<IndexEntry>;
+
+    /// Get the total size of all packs of the given type
+    ///
+    /// # Arguments
+    ///
+    /// * `tpe` - The type of the blobs
+    fn total_size(&self, tpe: BlobType) -> u64;
+
+    /// Check if the index contains the given blob
+    ///
+    /// # Arguments
+    ///
+    /// * `tpe` - The type of the blob
+    /// * `id` - The id of the blob
+    fn has(&self, tpe: BlobType, id: &BlobId) -> bool;
+}
+
+/// Where a [`GlobalIndex`] looks a blob up
+#[derive(Clone, Debug)]
+enum Source {
+    /// Read from the repository and fixed since
+    Read(Arc<Index>),
+    /// Held by the caller
+    Shared(Arc<dyn SharedIndex>),
+}
+
 /// A global index
 #[derive(Clone, Debug)]
 pub struct GlobalIndex {
     /// The atomic reference counted, sharable index.
-    index: Arc<Index>,
+    index: Source,
 }
 
 impl ReadIndex for GlobalIndex {
@@ -206,7 +243,10 @@ impl ReadIndex for GlobalIndex {
     ///
     /// The [`IndexEntry`] - If it exists otherwise `None`
     fn get_id(&self, tpe: BlobType, id: &BlobId) -> Option<IndexEntry> {
-        self.index.get_id(tpe, id)
+        match &self.index {
+            Source::Read(index) => index.get_id(tpe, id),
+            Source::Shared(index) => index.get_id(tpe, id),
+        }
     }
 
     /// Get the total size of all blobs of the given type
@@ -215,7 +255,10 @@ impl ReadIndex for GlobalIndex {
     ///
     /// * `tpe` - The type of the blobs
     fn total_size(&self, tpe: BlobType) -> u64 {
-        self.index.total_size(tpe)
+        match &self.index {
+            Source::Read(index) => index.total_size(tpe),
+            Source::Shared(index) => index.total_size(tpe),
+        }
     }
 
     /// Check if the index contains the given blob
@@ -229,7 +272,10 @@ impl ReadIndex for GlobalIndex {
     ///
     /// `true` if the index contains the blob otherwise `false`
     fn has(&self, tpe: BlobType, id: &BlobId) -> bool {
-        self.index.has(tpe, id)
+        match &self.index {
+            Source::Read(index) => index.has(tpe, id),
+            Source::Shared(index) => index.has(tpe, id),
+        }
     }
 }
 
@@ -246,7 +292,14 @@ impl GlobalIndex {
     /// * `index` - The index to use
     pub fn new_from_index(index: Index) -> Self {
         Self {
-            index: Arc::new(index),
+            index: Source::Read(Arc::new(index)),
+        }
+    }
+
+    /// Create a new [`GlobalIndex`] that looks blobs up in the caller's index
+    pub(crate) fn new_shared(index: Arc<dyn SharedIndex>) -> Self {
+        Self {
+            index: Source::Shared(index),
         }
     }
 
@@ -302,7 +355,10 @@ impl GlobalIndex {
 
     /// Convert the `Arc<Index>` to an Index
     pub fn into_index(self) -> Index {
-        match Arc::try_unwrap(self.index) {
+        let Source::Read(index) = self.index else {
+            unreachable!("only an index read from the repository is taken apart")
+        };
+        match Arc::try_unwrap(index) {
             Ok(index) => index,
             Err(arc) => {
                 // Seems index is still in use; this could be due to some threads using it which didn't yet completely shut down.
@@ -314,9 +370,11 @@ impl GlobalIndex {
     }
 
     pub(crate) fn drop_data(self) -> Self {
-        Self {
-            index: Arc::new(self.into_index().drop_data()),
+        // The caller's index is not this one's to shrink, and its data entries do no harm.
+        if matches!(self.index, Source::Shared(_)) {
+            return self;
         }
+        Self::new_from_index(self.into_index().drop_data())
     }
 }
 

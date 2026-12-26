@@ -147,6 +147,7 @@ impl BlobLocation {
     /// The `length` originates from repository metadata and may be corrupt. A blob that is
     /// shorter than the encryption overhead of 32 bytes is reported as empty instead of
     /// underflowing; reading such a blob fails later when decrypting.
+    #[must_use]
     pub const fn data_length(&self) -> u32 {
         match self.uncompressed_length {
             None => self.length.saturating_sub(32),
